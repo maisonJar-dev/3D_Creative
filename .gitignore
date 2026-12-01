@@ -3,6 +3,7 @@
 __pycache__/
 .pytest_cache/
 .ruff_cache/
+*.egg-info/
 
 # Per-deck work: everything inside a project stays local
 projects/*
