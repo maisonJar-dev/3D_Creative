@@ -1,0 +1,14 @@
+# Environment
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+
+# Per-deck work: everything inside a project stays local
+projects/*
+!projects/.gitkeep
+
+# Safety net if outputs land outside a project
+*.blend
+*.blend1
+*.mp4
