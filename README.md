@@ -17,6 +17,12 @@ agent builds it in Blender, sketches it for notes, optimizes the render settings
     <td align="center"><b>Hula girl falling</b><br><sub>A stylised figurine dropping through the clouds</sub></td>
     <td align="center"><b>AST spin</b><br><sub>A for loop's syntax tree, built from shattered paper</sub></td>
   </tr>
+  <tr>
+    <td align="center" colspan="3"><img src="docs/media/tank_smash.gif" width="560" alt="An armoured soldier ducks under a tank's cannon, levers the tank over his shoulder and slams it upside down into the ground"></td>
+  </tr>
+  <tr>
+    <td align="center" colspan="3"><b>Tank smash</b><br><sub>Two imported models, a custom rig with joint limits, and a footstep-driven lift and slam<br>Models: <i>Cyborg Soldier Sci-Fi Character</i> by 3dUVpro · <i>Trebuchet Tank</i> by Pathfinder · via Sketchfab, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></sub></td>
+  </tr>
 </table>
 
 ```
@@ -121,6 +127,19 @@ you get `apple.optimized.blend` plus a side-by-side `compare.png`.
 Everything lands in the **Output** tab. Each video or picture has a **Save…** menu: MP4 at the
 original size, 1080p or 720p, WebM, GIF, the current frame as PNG/JPG, or every frame as a PNG
 .zip. In Chrome or Edge you choose where it's saved; other browsers download it.
+
+## Roadmap: motion capture
+
+Planned: animate characters from real movement instead of hand-keyed poses.
+
+- **Joint rigging.** Rig any imported character automatically: a skeleton fitted to the mesh,
+  skin weights, and IK arms and legs with real joint limits, so knees and elbows can't
+  hyperextend or bend backward.
+- **Motion capture from video.** Drop in a video of someone performing the action. Their joints
+  are tracked frame by frame and the motion is retargeted onto the rig, with feet locked to the
+  floor while they're planted.
+- **Object tracking.** Track props and the camera in the same video, so a held or thrown object
+  follows the performer's hands and the 3D camera matches the real one.
 
 ## Command line
 
