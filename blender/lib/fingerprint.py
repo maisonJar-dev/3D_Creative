@@ -29,6 +29,8 @@ def _r(values) -> tuple:
 # must be hashed every frame (the object's own matrix doesn't show it).
 _DEFORMERS = {"HOOK", "ARMATURE", "LATTICE", "CURVE", "SHRINKWRAP", "CAST", "SIMPLE_DEFORM",
               "WAVE", "MESH_DEFORM", "SURFACE_DEFORM", "LAPLACIANDEFORM", "WARP", "DISPLACE"}
+# Object types that evaluate to a mesh (Object.to_mesh). Lights and cameras have no geometry.
+_GEOMETRY = {"MESH", "CURVE", "SURFACE", "FONT", "META"}
 
 
 def _socket_value(sock):
@@ -72,6 +74,7 @@ class Fingerprinter:
         self._data: dict[str, str] = {}
         self._mats: dict[str, str] = {}
         self._dynamic: dict[str, bool] = {}
+        self._animated: dict[str, bool] = {}
         self._static = self._scene_static(salt)
 
     def _node_tree(self, nt) -> str:
@@ -103,10 +106,12 @@ class Fingerprinter:
             self._mats[mat.name] = repr((mat.surface_render_method, self._node_tree(mat.node_tree)))
         return self._mats[mat.name]
 
-    def _datablock(self, obj) -> str:
+    def _datablock(self, obj, fresh: bool = False) -> str:
+        """Signature of the object's data, modifiers and materials. Cached, since it rarely
+        animates; `fresh` re-reads it (pass the evaluated object) for animated lights/cameras."""
         data = obj.data
         key = f"{obj.type}:{data.name if data else obj.name}"
-        if key in self._data:
+        if key in self._data and not fresh:
             return self._data[key]
         if obj.type == "FONT":
             box = data.text_boxes[0]
@@ -124,17 +129,26 @@ class Fingerprinter:
             sig = (obj.type,)
         mods = tuple((m.type, _rna(m)) for m in obj.modifiers)
         mats = tuple(self._material(slot.material) for slot in obj.material_slots)
-        self._data[key] = repr((sig, mods, mats))
-        return self._data[key]
+        out = repr((sig, mods, mats))
+        if not fresh:
+            self._data[key] = out
+        return out
+
+    def _data_animated(self, obj) -> bool:
+        """The object's data (light energy, camera lens, curve bevel...) has keyframes."""
+        if obj.name not in self._animated:
+            ad = getattr(obj.data, "animation_data", None) if obj.data is not None else None
+            self._animated[obj.name] = ad is not None and ad.action is not None
+        return self._animated[obj.name]
 
     def _is_dynamic(self, obj) -> bool:
         """Geometry that can change per frame without a matrix change: curves (bevel factors and
-        other animated curve settings), animated object data, and deforming modifiers."""
+        other animated curve settings), animated object data, and deforming modifiers. Only
+        types that have geometry: animated lights and cameras are re-signed in frame()."""
         if obj.name not in self._dynamic:
-            data_anim = obj.data is not None and getattr(obj.data, "animation_data", None) is not None \
-                and obj.data.animation_data.action is not None
-            self._dynamic[obj.name] = (obj.type in ("CURVE", "SURFACE") or data_anim
-                                       or any(m.type in _DEFORMERS for m in obj.modifiers))
+            self._dynamic[obj.name] = obj.type in _GEOMETRY and (
+                obj.type in ("CURVE", "SURFACE") or self._data_animated(obj)
+                or any(m.type in _DEFORMERS for m in obj.modifiers))
         return self._dynamic[obj.name]
 
     @staticmethod
@@ -158,7 +172,11 @@ class Fingerprinter:
             if obj.type not in ("LIGHT", "CAMERA") and ev.color[3] <= 1e-3:
                 continue  # fully transparent: cannot affect the image
             geometry = self._geometry(ev) if self._is_dynamic(obj) else ""
-            parts.append((self._datablock(obj), _r(ev.matrix_world), round(ev.color[3], 3), geometry))
+            if obj.type not in _GEOMETRY and self._data_animated(obj):
+                datablock = self._datablock(ev, fresh=True)  # e.g. a flash: its energy animates
+            else:
+                datablock = self._datablock(obj)
+            parts.append((datablock, _r(ev.matrix_world), round(ev.color[3], 3), geometry))
         parts.sort()
         cam = self.scene.camera
         focus = ()
