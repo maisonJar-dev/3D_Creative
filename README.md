@@ -3,6 +3,22 @@
 Turn a PowerPoint and a voiceover into an animated 1080p video, rendered by Blender and directed
 by your own coding agent (Claude Code by default) in a terminal built into the page. No API key needed.
 
+It also builds custom scenes beyond slide decks. Describe one, or drop in a reference photo, and the
+agent builds it in Blender, sketches it for notes, optimizes the render settings and renders it.
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/media/apple_spin.gif" width="260" alt="A glossy black apple spinning on a turntable"></td>
+    <td align="center"><img src="docs/media/hula_fall.gif" width="260" alt="A hula girl figurine falling through a sunlit sky"></td>
+    <td align="center"><img src="docs/media/ast_spin.gif" width="260" alt="A 3D syntax tree of a for loop spinning"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Apple spin</b><br><sub>Product turntable matched to a reference photo</sub></td>
+    <td align="center"><b>Hula girl falling</b><br><sub>A stylised figurine dropping through the clouds</sub></td>
+    <td align="center"><b>AST spin</b><br><sub>A for loop's syntax tree, built from shattered paper</sub></td>
+  </tr>
+</table>
+
 ```
 ┌──────────────────────────────┬───────────────────────────┐
 │ Shots · Timing · Live · Out  │ Slides  Voiceover         │
