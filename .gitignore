@@ -13,3 +13,12 @@ projects/*
 *.blend
 *.blend1
 *.mp4
+
+# Secrets and local config
+.env
+
+# Build output and downloads
+web/node_modules/
+web/dist/
+blender/fonts/
+.cache/

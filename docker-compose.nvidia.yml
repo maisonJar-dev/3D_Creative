@@ -1,0 +1,12 @@
+# NVIDIA (proprietary driver + nvidia-container-toolkit):
+#   docker compose -f docker-compose.yml -f docker-compose.nvidia.yml up --build
+services:
+  studio:
+    devices: !reset []
+    group_add: !reset []
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: all
+    deploy:
+      resources:
+        reservations:
+          devices: [{ driver: nvidia, count: all, capabilities: [gpu, graphics, compute, video] }]

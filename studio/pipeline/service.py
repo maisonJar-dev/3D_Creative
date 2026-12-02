@@ -10,7 +10,6 @@ import asyncio
 import hashlib
 import json
 import shutil
-from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal
@@ -22,7 +21,7 @@ from studio.pipeline.blender import BlenderRunner, Event
 from studio.pipeline.extract import extract_deck
 from studio.pipeline.media import Media
 from studio.pipeline.planner import draft_shot_list, shot_list_markdown
-from studio.pipeline.reporter import Reporter
+from studio.pipeline.reporter import NullReporter, Reporter
 from studio.pipeline.transcribe import Transcriber
 from studio.projects import Project
 
@@ -202,96 +201,86 @@ class Pipeline:
         )
         return [str(e["message"]) for e in events if e.get("event") == "warning"]
 
-    async def _render_jobs(
-        self,
-        p: Project,
-        jobs: list[dict[str, object]],
-        reporter: Reporter,
-        label: str,
-        on_job_done: Callable[[str], None] | None = None,
+    def _jobs(self, p: Project, q: Quality, shot_ids: list[int] | None = None) -> list[dict]:
+        """One render job per shot. Blender decides which of its frames actually need rendering."""
+        spec = self._build_spec(p)
+        salt = f"{self._scripts_digest()}:{q.name}"
+        jobs = []
+        for s in spec["shots"]:  # type: ignore[union-attr]
+            if shot_ids is not None and s["index"] not in shot_ids:
+                continue
+            name = f"shot_{s['index']:02d}"
+            if q is STILL:
+                frames = [self.still_frame(s["frames"])]
+                out = str(p.previews_dir / f"{name}.png")
+            else:
+                frames = list(range(1, s["frames"] + 1, q.step))
+                out = str(p.render_dir / q.name / name / "{frame:04d}.png")
+            jobs.append({"scene": name, "frames": frames, "out": out, "salt": salt, **asdict(q)})
+        return jobs
+
+    async def _run_render(
+        self, p: Project, jobs: list[dict], reporter: Reporter, label: str, *, dry_run: bool = False
     ) -> list[Event]:
-        total = sum(len(j["frames"]) for j in jobs)  # type: ignore[arg-type]
         jobs_path = p.root / "render_jobs.json"
         jobs_path.write_text(json.dumps({"jobs": jobs}))
-        done = 0
+        total, done = 0, 0
 
         def on_event(e: Event) -> None:
-            nonlocal done
-            if e.get("event") == "frame":
+            nonlocal total, done
+            if e.get("event") == "plan":
+                total += int(e["render"])  # type: ignore[arg-type]
+                reporter.progress(0.0, f"{label}: {total} frame(s) changed")
+            elif e.get("event") == "frame":
                 done += 1
                 reporter.frame(Path(str(e["path"])))
                 reporter.progress(done / max(total, 1), f"{label}: frame {done}/{total}")
-            elif e.get("event") == "job_done" and on_job_done:
-                on_job_done(str(e["scene"]))
 
-        return await self.blender.run(
-            "render.py", ["--jobs", str(jobs_path)], blend=p.blend, on_event=on_event
-        )
+        args = ["--jobs", str(jobs_path), *(["--dry-run"] if dry_run else [])]
+        return await self.blender.run("render.py", args, blend=p.blend, on_event=on_event)
+
+    async def plan(
+        self, p: Project, quality: Literal["preview", "final", "still"]
+    ) -> dict[int, int]:
+        """Dry run: how many frames per shot would re-render right now."""
+        await self.build(p, NullReporter())
+        q = STILL if quality == "still" else QUALITIES[quality]
+        events = await self._run_render(p, self._jobs(p, q), NullReporter(), "Plan", dry_run=True)
+        return {int(str(e["scene"])[5:]): int(e["render"]) for e in events if e["event"] == "plan"}  # type: ignore[arg-type]
 
     @staticmethod
     def still_frame(frames: int) -> int:
         return max(1, min(frames, round(frames * 0.62)))
 
-    async def stills(
-        self, p: Project, shot_ids: list[int] | None, reporter: Reporter
-    ) -> list[Path]:
-        warnings = await self.build(p, reporter)
-        for w in warnings:
-            reporter.log(f"warning: {w}")
-        shots = p.shots()
-        assert shots is not None
-        frames = self._shot_frames(p, shots)
-        wanted = [s for s in shots.shots if shot_ids is None or s.index in shot_ids]
-        p.previews_dir.mkdir(exist_ok=True)
-        jobs = [
-            {
-                "scene": f"shot_{s.index:02d}",
-                "frames": [self.still_frame(frames[s.index])],
-                "out": str(p.previews_dir / f"shot_{s.index:02d}.png"),
-                **asdict(STILL),
-            }
-            for s in wanted
-        ]
-        events = await self._render_jobs(p, jobs, reporter, "Stills")
-        secs = [float(e["seconds"]) for e in events if e.get("event") == "frame"]
+    def _record_speed(self, p: Project, events: list[Event]) -> None:
+        secs = [float(e["seconds"]) for e in events if e.get("event") == "frame"]  # type: ignore[arg-type]
         if secs:
             meta = p.meta()
             meta.final_seconds_per_frame = sum(secs) / len(secs)
             p.save_meta(meta)
-        return [Path(str(j["out"])) for j in jobs]
 
-    def estimate_final_minutes(self, p: Project) -> float | None:
+    async def stills(
+        self, p: Project, shot_ids: list[int] | None, reporter: Reporter
+    ) -> list[Path]:
+        for w in await self.build(p, reporter):
+            reporter.log(f"warning: {w}")
+        p.previews_dir.mkdir(exist_ok=True)
+        jobs = self._jobs(p, STILL, shot_ids)
+        self._record_speed(p, await self._run_render(p, jobs, reporter, "Stills"))
+        return [Path(j["out"]) for j in jobs]
+
+    async def estimate_final_minutes(self, p: Project) -> float | None:
         spf = p.meta().final_seconds_per_frame
-        timing = p.timing()
-        if spf is None or timing is None:
+        if spf is None or p.timing() is None:
             return None
-        pending = self._pending_shots(p, FINAL)
-        frames = self._shot_frames(p, p.shots())  # type: ignore[arg-type]
-        return (sum(frames[i] for i in pending) * spf * 1.1 + 15) / 60
-
-    def _shot_hash(
-        self, shot_spec: dict[str, object], style: dict[str, object], q: Quality, digest: str
-    ) -> str:
-        blob = json.dumps([shot_spec, style, asdict(q), digest], sort_keys=True)
-        return hashlib.sha256(blob.encode()).hexdigest()
-
-    def _pending_shots(self, p: Project, q: Quality) -> list[int]:
-        spec = self._build_spec(p)
-        digest = self._scripts_digest()
-        pending = []
-        for s in spec["shots"]:  # type: ignore[union-attr]
-            marker = p.render_dir / q.name / f"shot_{s['index']:02d}" / ".hash"
-            h = self._shot_hash(s, spec["style"], q, digest)  # type: ignore[arg-type]
-            if not marker.exists() or marker.read_text() != h:
-                pending.append(int(s["index"]))
-        return pending
+        frames = sum((await self.plan(p, "final")).values())
+        return (frames * spf * 1.1 + 15) / 60
 
     async def render(
         self, p: Project, quality: Literal["preview", "final"], reporter: Reporter
     ) -> Path:
         q = QUALITIES[quality]
-        timing = p.timing()
-        if timing is None:
+        if p.timing() is None:
             raise PipelineError("Compute timing from the voiceover first.")
         audio = self.audio_source(p)
         if audio is None:
@@ -301,45 +290,10 @@ class Pipeline:
 
         for w in await self.build(p, reporter):
             reporter.log(f"warning: {w}")
-        spec = self._build_spec(p)
-        digest = self._scripts_digest()
-        pending = set(self._pending_shots(p, q))
-        shots: list[dict] = spec["shots"]  # type: ignore[assignment]
-
-        jobs = []
-        for s in shots:
-            if s["index"] not in pending:
-                continue
-            out_dir = p.render_dir / q.name / f"shot_{s['index']:02d}"
-            shutil.rmtree(out_dir, ignore_errors=True)
-            out_dir.mkdir(parents=True)
-            jobs.append(
-                {
-                    "scene": f"shot_{s['index']:02d}",
-                    "frames": list(range(1, s["frames"] + 1, q.step)),
-                    "out": str(out_dir / "{frame:04d}.png"),
-                    **asdict(q),
-                }
-            )
-        if jobs:
-            reporter.progress(0.0, f"Rendering {len(jobs)} of {len(shots)} shots ({q.name})")
-
-            def mark_done(scene: str) -> None:
-                s = next(x for x in shots if f"shot_{x['index']:02d}" == scene)
-                marker = p.render_dir / q.name / scene / ".hash"
-                marker.write_text(self._shot_hash(s, spec["style"], q, digest))  # type: ignore[arg-type]
-
-            events = await self._render_jobs(
-                p, jobs, reporter, f"{q.name.title()} render", mark_done
-            )
-            if quality == "final":
-                secs = [float(e["seconds"]) for e in events if e.get("event") == "frame"]
-                if secs:
-                    meta = p.meta()
-                    meta.final_seconds_per_frame = sum(secs) / len(secs)
-                    p.save_meta(meta)
-        else:
-            reporter.progress(0.9, "All shots cached; encoding only")
+        events = await self._run_render(p, self._jobs(p, q), reporter, f"{q.name.title()} render")
+        if quality == "final":
+            self._record_speed(p, events)
+        shots: list[dict] = self._build_spec(p)["shots"]  # type: ignore[assignment]
 
         seq = self._assemble(p, q, shots)
         out = p.final_mp4 if quality == "final" else p.preview_mp4

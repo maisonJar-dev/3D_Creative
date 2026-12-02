@@ -1,1 +1,1 @@
-"""Presentation Studio: PowerPoint + voiceover -> Blender-animated video."""
+"""3D Creative: PowerPoint + voiceover -> Blender-animated video."""

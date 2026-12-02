@@ -17,6 +17,8 @@ M = TypeVar("M", bound=BaseModel)
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 AUDIO_EXTS = (".wav", ".mp3", ".m4a", ".flac", ".ogg")
 VIDEO_EXTS = (".mp4", ".mov", ".mkv", ".webm")
+MEDIA_VIDEO = (".mp4", ".webm", ".gif", ".mov")
+MEDIA_IMAGE = (".png", ".jpg", ".jpeg", ".webp")
 UPLOAD_KINDS = {"deck": (".pptx",), "audio": AUDIO_EXTS, "video": VIDEO_EXTS}
 
 
@@ -99,6 +101,14 @@ class Project:
     def meta_json(self) -> Path:
         return self.root / "project.json"
 
+    @property
+    def assets_dir(self) -> Path:
+        return self.root / "assets"
+
+    @property
+    def live_json(self) -> Path:
+        return self.root / ".live.json"
+
     def find_input(self, kind: str) -> Path | None:
         if kind == "deck":
             return self.deck if self.deck.exists() else None
@@ -156,6 +166,12 @@ class Project:
         self.write(self.meta_json, meta)
 
     def save_upload(self, kind: str, filename: str, chunks: Iterable[bytes]) -> Path:
+        if kind == "asset":  # any extra file: logos, images, notes, for the agent to use
+            name = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(filename).name).lstrip(".")
+            if not name:
+                raise ProjectError("Missing file name")
+            self.assets_dir.mkdir(exist_ok=True)
+            return _write_chunks(self.assets_dir / name, chunks)
         exts = UPLOAD_KINDS.get(kind)
         if exts is None:
             raise ProjectError(f"Unknown upload kind: {kind}")
@@ -172,12 +188,33 @@ class Project:
             if kind == "deck"
             else self.root / (("voiceover" if kind == "audio" else "video") + ext)
         )
-        tmp = dest.with_suffix(dest.suffix + ".part")
-        with tmp.open("wb") as f:
-            for chunk in chunks:
-                f.write(chunk)
-        tmp.replace(dest)
-        return dest
+        return _write_chunks(dest, chunks)
+
+    def media(self) -> list[Path]:
+        """Videos and pictures worth showing in the Output tab, newest first: the preview/final
+        videos plus anything rendered under renders/ (sketches, turntables, comparisons).
+        Frame sequences are skipped: a folder with more than a few images is raw frames."""
+        found = [f for f in (self.preview_mp4, self.final_mp4) if f.exists()]
+        renders = self.root / "renders"
+        if renders.is_dir():
+            for f in renders.rglob("*"):
+                ext = f.suffix.lower()
+                if f.name.startswith(("_", ".")) or ".part" in f.name or not f.is_file():
+                    continue
+                if _is_scratch(f.relative_to(renders)):
+                    continue
+                if ext in MEDIA_VIDEO or (ext in MEDIA_IMAGE and _few_images(f.parent)):
+                    found.append(f)
+        return sorted(found, key=lambda f: f.stat().st_mtime, reverse=True)
+
+    def cover(self) -> Path | None:
+        """The picture that stands for the project: the first shot's still, else the newest
+        render (a video's first frame is taken by the caller), else nothing."""
+        stills = sorted(self.previews_dir.glob("shot_*.png"))
+        if stills:
+            return stills[0]
+        media = self.media()
+        return media[0] if media else None
 
     def status(self) -> dict[str, object]:
         meta = self.meta()
@@ -197,7 +234,36 @@ class Project:
             "preview_approved": meta.preview_approved,
             "final": self.final_mp4.exists(),
             "video_mode": meta.video_mode,
+            "assets": sorted(p.name for p in self.assets_dir.glob("*") if p.is_file()),
         }
+
+
+def _is_scratch(rel: Path) -> bool:
+    """Working files of sketch/optimize/go: frame folders and the optimizer's test renders.
+    Their results (the .mp4s, compare.png, alt_*.png) are what the user wants to see."""
+    folders = rel.parts[:-1]
+    if any(part.endswith((".sketch", ".render")) for part in folders):
+        return True
+    return any(part.endswith(".optimize") for part in folders[:-1])  # deeper than the .optimize/
+
+
+def _few_images(folder: Path, limit: int = 6) -> bool:
+    count = 0
+    for f in folder.iterdir():
+        if f.suffix.lower() in MEDIA_IMAGE:
+            count += 1
+            if count > limit:
+                return False
+    return True
+
+
+def _write_chunks(dest: Path, chunks: Iterable[bytes]) -> Path:
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    with tmp.open("wb") as f:
+        for chunk in chunks:
+            f.write(chunk)
+    tmp.replace(dest)
+    return dest
 
 
 class ProjectStore:

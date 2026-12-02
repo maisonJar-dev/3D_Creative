@@ -1,0 +1,14 @@
+# make docker   (sets your UID/GID and the GPU render group, then runs this)
+services:
+  studio:
+    build: .
+    ports: ["127.0.0.1:8000:8000"]
+    env_file: [{ path: .env, required: false }]
+    user: "${UID:-1000}:${GID:-1000}"
+    group_add: ["${RENDER_GID:-0}"]
+    devices: ["/dev/dri:/dev/dri"]   # Intel/AMD GPU for Eevee; remove the line if you have none
+    environment:
+      HOME: /tmp
+    volumes:
+      - ./projects:/app/projects
+      - ./.cache/models:/models      # speech model downloads, kept between runs

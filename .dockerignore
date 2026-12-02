@@ -1,0 +1,10 @@
+.venv
+.git
+projects
+.cache
+.env
+web/node_modules
+web/dist
+**/__pycache__
+*.egg-info
+blender/fonts
